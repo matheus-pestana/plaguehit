@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { onValue, ref } from "firebase/database";
+import { limitToLast, onValue, query, ref, update } from "firebase/database";
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -17,11 +17,23 @@ import { Colors } from "../../constants/theme";
 import { useColorScheme } from "../../hooks/use-color-scheme";
 import { database } from "../services/firebaseConfig";
 
-interface AnaliseIA {
-  confianca: string;
-  diagnostico: string;
-  data_hora: string;
-  url_imagem: string;
+interface AnaliseFirebase {
+  classe: string;
+  confianca: number;
+  device_id?: string;
+  imagem_url?: string;
+  timestamp: string;
+}
+
+function formatarTimestamp(ts?: string): string {
+  if (!ts || ts.length < 15) return ts || "Data indisponível";
+  const ano = ts.slice(0, 4);
+  const mes = ts.slice(4, 6);
+  const dia = ts.slice(6, 8);
+  const hora = ts.slice(9, 11);
+  const min = ts.slice(11, 13);
+  const seg = ts.slice(13, 15);
+  return `${dia}/${mes}/${ano} ${hora}:${min}:${seg}`;
 }
 
 export default function Dashboard({ navigation }: any) {
@@ -29,29 +41,88 @@ export default function Dashboard({ navigation }: any) {
   const theme = Colors[colorScheme];
   const styles = createStyles(theme);
 
-  const [analise, setAnalise] = useState<AnaliseIA | null>(null);
+  const [analise, setAnalise] = useState<AnaliseFirebase | null>(null);
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
 
-  useEffect(() => {
-    const analiseRef = ref(database, "status_atual");
+  // Estados para a Câmera ao Vivo e Captura Remota
+  const [cameraModalVisible, setCameraModalVisible] = useState(false);
+  const [liveFrame, setLiveFrame] = useState<string | null>(null);
+  const [capturando, setCapturando] = useState(false);
 
-    const unsubscribe = onValue(analiseRef, (snapshot) => {
+  // 1. Escuta o último diagnóstico salvo
+  useEffect(() => {
+    const ultimosDiagnosticosQuery = query(
+      ref(database, "diagnosticos/rasp_pi_3b"),
+      limitToLast(1)
+    );
+
+    const unsubscribe = onValue(ultimosDiagnosticosQuery, (snapshot) => {
       const data = snapshot.val();
       if (data) {
-        setAnalise(data);
+        const listaRegistros = Object.values(data) as AnaliseFirebase[];
+        setAnalise(listaRegistros[0]);
+      } else {
+        setAnalise(null);
       }
       setLoading(false);
+      setCapturando(false); // Libera o botão quando o novo resultado chegar
     });
 
     return () => unsubscribe();
   }, []);
 
-  const isSaudavel = analise?.diagnostico.toLowerCase().includes("saudável");
+  // 2. Controla o streaming da câmera apenas enquanto o modal estiver aberto
+  useEffect(() => {
+    const comandoRef = ref(database, "comandos/rasp_pi_3b");
+    const previewRef = ref(database, "preview_camera/rasp_pi_3b");
+
+    if (cameraModalVisible) {
+      // Avisa o Raspberry Pi para começar a enviar frames de preview
+      update(comandoRef, { streaming: true, capturar_agora: false });
+
+      const unsubscribePreview = onValue(previewRef, (snapshot) => {
+        const data = snapshot.val();
+        if (data?.frame_base64) {
+          setLiveFrame(`data:image/jpeg;base64,${data.frame_base64}`);
+        }
+      });
+
+      return () => {
+        unsubscribePreview();
+        // Desliga o streaming quando fechar o modal para economizar dados e CPU
+        update(comandoRef, { streaming: false });
+        setLiveFrame(null);
+      };
+    }
+  }, [cameraModalVisible]);
+
+  // 3. Envia comando para o Raspberry tirar a foto definitiva e rodar a IA
+  const handleDispararCaptura = async () => {
+    setCapturando(true);
+    const comandoRef = ref(database, "comandos/rasp_pi_3b");
+    await update(comandoRef, {
+      capturar_agora: true,
+      streaming: false,
+    });
+    setCameraModalVisible(false);
+  };
+
+  const classeNormalizada = analise?.classe
+    ?.toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  const isSaudavel = classeNormalizada === "saudavel";
+
+  const textoDiagnostico = isSaudavel
+    ? "Saudável"
+    : analise?.classe
+      ? analise.classe.charAt(0).toUpperCase() + analise.classe.slice(1)
+      : "Desconhecido";
 
   return (
     <SafeAreaView style={styles.container}>
-
       <Image
         source={require("../assets/images/circuit1.png")}
         style={styles.circuitBackground}
@@ -60,7 +131,6 @@ export default function Dashboard({ navigation }: any) {
       <View style={styles.header}>
         <Text style={styles.title}>PlagueHit</Text>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
-
           <TouchableOpacity
             onPress={() => navigation.navigate("History")}
             style={{ marginRight: 15 }}
@@ -81,7 +151,6 @@ export default function Dashboard({ navigation }: any) {
           >
             <Ionicons name="person-circle-outline" size={28} color={theme.tint} />
           </TouchableOpacity>
-
         </View>
       </View>
 
@@ -91,6 +160,25 @@ export default function Dashboard({ navigation }: any) {
             source={require("../assets/images/chip.png")}
             style={styles.chipIcon}
           />
+
+          {/* BOTÃO PARA ABRIR A CÂMERA DO RASPBERRY PI */}
+          <TouchableOpacity
+            style={styles.cameraTriggerButton}
+            onPress={() => setCameraModalVisible(true)}
+            disabled={capturando}
+          >
+            {capturando ? (
+              <>
+                <ActivityIndicator size="small" color={theme.background} />
+                <Text style={styles.cameraTriggerText}>PROCESSANDO CAPTURA...</Text>
+              </>
+            ) : (
+              <>
+                <Ionicons name="camera" size={22} color={theme.background} />
+                <Text style={styles.cameraTriggerText}>ABRIR CÂMERA / CAPTURAR</Text>
+              </>
+            )}
+          </TouchableOpacity>
 
           <View style={styles.statusContainer}>
             <Text style={styles.statusTitle}>ANÁLISE EM TEMPO REAL</Text>
@@ -105,20 +193,22 @@ export default function Dashboard({ navigation }: any) {
                   color={isSaudavel ? theme.statusIcon : theme.danger}
                 />
 
-                <Text style={styles.diagnosisName}>{analise.diagnostico}</Text>
+                <Text style={styles.diagnosisName}>{textoDiagnostico}</Text>
 
                 <View style={styles.dataGrid}>
                   <View style={styles.dataItem}>
                     <Text style={styles.label}>Confiança</Text>
-                    <Text style={styles.value}>{analise.confianca}</Text>
+                    <Text style={styles.value}>{analise.confianca}%</Text>
                   </View>
                   <View style={styles.dataItem}>
                     <Text style={styles.label}>Data</Text>
-                    <Text style={styles.value}>{analise.data_hora}</Text>
+                    <Text style={styles.value}>
+                      {formatarTimestamp(analise.timestamp)}
+                    </Text>
                   </View>
                 </View>
 
-                {analise.url_imagem && (
+                {analise.imagem_url && (
                   <TouchableOpacity
                     style={styles.viewImageButton}
                     onPress={() => setModalVisible(true)}
@@ -134,6 +224,7 @@ export default function Dashboard({ navigation }: any) {
           </View>
         </View>
 
+        {/* MODAL 1: IMAGEM JÁ SALVA NO S3 */}
         <Modal
           animationType="fade"
           transparent={true}
@@ -152,9 +243,9 @@ export default function Dashboard({ navigation }: any) {
                 </TouchableOpacity>
               </View>
 
-              {analise?.url_imagem ? (
+              {analise?.imagem_url ? (
                 <Image
-                  source={{ uri: analise.url_imagem }}
+                  source={{ uri: analise.imagem_url }}
                   style={styles.analyzedImage}
                   resizeMode="contain"
                 />
@@ -165,6 +256,51 @@ export default function Dashboard({ navigation }: any) {
               <Text style={styles.imageTimestamp}>Sincronizado via AWS S3</Text>
             </View>
           </Pressable>
+        </Modal>
+
+        {/* MODAL 2: PREVIEW AO VIVO DA CÂMERA DO RASPBERRY PI */}
+        <Modal
+          animationType="slide"
+          transparent={true}
+          visible={cameraModalVisible}
+          onRequestClose={() => setCameraModalVisible(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.modalTitle}>Câmera - rasp_pi_3b</Text>
+                </View>
+                <TouchableOpacity onPress={() => setCameraModalVisible(false)}>
+                  <Ionicons name="close" size={28} color={theme.text} />
+                </TouchableOpacity>
+              </View>
+
+              {liveFrame ? (
+                <Image
+                  source={{ uri: liveFrame }}
+                  style={styles.analyzedImage}
+                  resizeMode="contain"
+                />
+              ) : (
+                <View style={[styles.analyzedImage, { justifyContent: "center", alignItems: "center" }]}>
+                  <ActivityIndicator size="large" color={theme.tint} />
+                  <Text style={{ color: theme.textSecondary, marginTop: 12, fontSize: 12 }}>
+                    Aguardando sinal da câmera do Raspberry Pi...
+                  </Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={styles.captureNowButton}
+                onPress={handleDispararCaptura}
+              >
+                <Ionicons name="aperture-outline" size={22} color={theme.background} />
+                <Text style={styles.captureNowText}>FAZER CAPTURA E ANALISAR</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </Modal>
 
         <View style={styles.footerInfo}>
@@ -198,7 +334,24 @@ const createStyles = (theme: typeof Colors.light) => StyleSheet.create({
     letterSpacing: 2,
   },
   centralContainer: { alignItems: "center", marginTop: 10 },
-  chipIcon: { width: 60, height: 60, marginBottom: 20 },
+  chipIcon: { width: 60, height: 60, marginBottom: 15 },
+  cameraTriggerButton: {
+    flexDirection: "row",
+    backgroundColor: theme.tint,
+    width: "90%",
+    paddingVertical: 15,
+    borderRadius: 16,
+    marginBottom: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cameraTriggerText: {
+    color: theme.background,
+    fontWeight: "900",
+    fontSize: 14,
+    marginLeft: 10,
+    letterSpacing: 1,
+  },
   statusContainer: {
     backgroundColor: theme.card,
     width: "90%",
@@ -269,6 +422,7 @@ const createStyles = (theme: typeof Colors.light) => StyleSheet.create({
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
+    alignItems: "center",
     width: "100%",
     marginBottom: 20,
   },
@@ -276,6 +430,13 @@ const createStyles = (theme: typeof Colors.light) => StyleSheet.create({
     color: theme.tint,
     fontSize: 16,
     fontWeight: "bold",
+  },
+  liveDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#FF3B30",
+    marginRight: 8,
   },
   analyzedImage: {
     width: "100%",
@@ -287,6 +448,22 @@ const createStyles = (theme: typeof Colors.light) => StyleSheet.create({
     color: theme.textSecondary,
     fontSize: 11,
     marginTop: 15,
+  },
+  captureNowButton: {
+    flexDirection: "row",
+    backgroundColor: theme.tint,
+    width: "100%",
+    paddingVertical: 14,
+    borderRadius: 12,
+    marginTop: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  captureNowText: {
+    color: theme.background,
+    fontWeight: "900",
+    fontSize: 14,
+    marginLeft: 10,
   },
   noDataText: { color: theme.textSecondary },
   footerInfo: { marginTop: 30, alignItems: "center" },
