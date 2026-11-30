@@ -19,9 +19,12 @@ import { database } from "../services/firebaseConfig";
 
 interface AnaliseFirebase {
   classe: string;
+  status?: string;
+  tipo?: string;
   confianca: number;
   device_id?: string;
   imagem_url?: string;
+  probabilidades?: Record<string, number>;
   timestamp: string;
 }
 
@@ -36,8 +39,22 @@ function formatarTimestamp(ts?: string): string {
   return `${dia}/${mes}/${ano} ${hora}:${min}:${seg}`;
 }
 
+function formatarNomeTipo(tipo?: string): string {
+  if (!tipo || tipo === "nenhum") return "Nenhum";
+  const mapaNomes: Record<string, string> = {
+    saudavel: "Saudável",
+    mancha_angular: "Mancha Angular",
+    ferrugem: "Ferrugem",
+  };
+  const chave = tipo
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return mapaNomes[chave] || tipo.replace(/_/g, " ");
+}
+
 export default function Dashboard({ navigation }: any) {
-  const colorScheme = useColorScheme() ?? 'light';
+  const colorScheme = useColorScheme() ?? "light";
   const theme = Colors[colorScheme];
   const styles = createStyles(theme);
 
@@ -66,7 +83,7 @@ export default function Dashboard({ navigation }: any) {
         setAnalise(null);
       }
       setLoading(false);
-      setCapturando(false); // Libera o botão quando o novo resultado chegar
+      setCapturando(false);
     });
 
     return () => unsubscribe();
@@ -78,7 +95,6 @@ export default function Dashboard({ navigation }: any) {
     const previewRef = ref(database, "preview_camera/rasp_pi_3b");
 
     if (cameraModalVisible) {
-      // Avisa o Raspberry Pi para começar a enviar frames de preview
       update(comandoRef, { streaming: true, capturar_agora: false });
 
       const unsubscribePreview = onValue(previewRef, (snapshot) => {
@@ -90,7 +106,6 @@ export default function Dashboard({ navigation }: any) {
 
       return () => {
         unsubscribePreview();
-        // Desliga o streaming quando fechar o modal para economizar dados e CPU
         update(comandoRef, { streaming: false });
         setLiveFrame(null);
       };
@@ -108,18 +123,17 @@ export default function Dashboard({ navigation }: any) {
     setCameraModalVisible(false);
   };
 
-  const classeNormalizada = analise?.classe
-    ?.toLowerCase()
+  const statusNormalizado = (analise?.status || analise?.classe || "")
+    .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 
-  const isSaudavel = classeNormalizada === "saudavel";
+  const isSaudavel = statusNormalizado.includes("saudavel");
 
-  const textoDiagnostico = isSaudavel
-    ? "Saudável"
-    : analise?.classe
-      ? analise.classe.charAt(0).toUpperCase() + analise.classe.slice(1)
-      : "Desconhecido";
+  const tituloPrincipal = isSaudavel ? "Saudável" : "Sintomas";
+  const subtituloTipo = !isSaudavel
+    ? formatarNomeTipo(analise?.tipo || analise?.classe)
+    : null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -193,19 +207,53 @@ export default function Dashboard({ navigation }: any) {
                   color={isSaudavel ? theme.statusIcon : theme.danger}
                 />
 
-                <Text style={styles.diagnosisName}>{textoDiagnostico}</Text>
+                <Text style={styles.diagnosisName}>{tituloPrincipal}</Text>
+
+                {subtituloTipo && (
+                  <View style={styles.symptomBadge}>
+                    <Text style={styles.symptomBadgeText}>
+                      Tipo: {subtituloTipo}
+                    </Text>
+                  </View>
+                )}
 
                 <View style={styles.dataGrid}>
+                  <View style={styles.dataItem}>
+                    <Text style={styles.label}>Diagnóstico</Text>
+                    <Text style={styles.value}>
+                      {isSaudavel ? "Saudável" : `Sintomas (${subtituloTipo})`}
+                    </Text>
+                  </View>
+
                   <View style={styles.dataItem}>
                     <Text style={styles.label}>Confiança</Text>
                     <Text style={styles.value}>{analise.confianca}%</Text>
                   </View>
+
                   <View style={styles.dataItem}>
-                    <Text style={styles.label}>Data</Text>
+                    <Text style={styles.label}>Data (UTC)</Text>
                     <Text style={styles.value}>
                       {formatarTimestamp(analise.timestamp)}
                     </Text>
                   </View>
+
+                  {analise.probabilidades && (
+                    <View style={styles.probabilidadesBox}>
+                      <Text style={styles.probabilidadesTitle}>
+                        DETALHAMENTO POR CLASSE
+                      </Text>
+                      {Object.entries(analise.probabilidades)
+                        .sort(([, a], [, b]) => b - a)
+                        .map(([classeKey, valor]) => (
+                          <View key={classeKey} style={styles.probRow}>
+                            <Text style={styles.label}>
+                              {formatarNomeTipo(classeKey)}
+                            </Text>
+                            <Text style={styles.value}>{valor}%</Text>
+                          </View>
+                        ))}
+                    </View>
+                  )}
                 </View>
 
                 {analise.imagem_url && (
@@ -284,9 +332,22 @@ export default function Dashboard({ navigation }: any) {
                   resizeMode="contain"
                 />
               ) : (
-                <View style={[styles.analyzedImage, { justifyContent: "center", alignItems: "center" }]}>
+                <View
+                  style={[
+                    styles.analyzedImage,
+                    { justifyContent: "center", alignItems: "center" },
+                  ]}
+                >
                   <ActivityIndicator size="large" color={theme.tint} />
-                  <Text style={{ color: theme.textSecondary, marginTop: 12, fontSize: 12 }}>
+                  <Text
+                    style={{
+                      color: theme.textSecondary,
+                      marginTop: 12,
+                      fontSize: 12,
+                      textAlign: "center",
+                      paddingHorizontal: 16,
+                    }}
+                  >
                     Aguardando sinal da câmera do Raspberry Pi...
                   </Text>
                 </View>
@@ -311,161 +372,193 @@ export default function Dashboard({ navigation }: any) {
   );
 }
 
-const createStyles = (theme: typeof Colors.light) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: theme.background },
-  scrollContent: { paddingBottom: 40 },
-  circuitBackground: {
-    position: "absolute",
-    top: 0,
-    width: "100%",
-    height: 150,
-    opacity: 0.1,
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    padding: 25,
-    paddingTop: 50,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: "900",
-    color: theme.tint,
-    letterSpacing: 2,
-  },
-  centralContainer: { alignItems: "center", marginTop: 10 },
-  chipIcon: { width: 60, height: 60, marginBottom: 15 },
-  cameraTriggerButton: {
-    flexDirection: "row",
-    backgroundColor: theme.tint,
-    width: "90%",
-    paddingVertical: 15,
-    borderRadius: 16,
-    marginBottom: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cameraTriggerText: {
-    color: theme.background,
-    fontWeight: "900",
-    fontSize: 14,
-    marginLeft: 10,
-    letterSpacing: 1,
-  },
-  statusContainer: {
-    backgroundColor: theme.card,
-    width: "90%",
-    padding: 25,
-    borderRadius: 30,
-    borderWidth: 1,
-    borderColor: theme.border,
-    alignItems: "center",
-  },
-  statusTitle: {
-    color: theme.textSecondary,
-    fontSize: 10,
-    fontWeight: "bold",
-    letterSpacing: 3,
-    marginBottom: 20,
-  },
-  resultDetails: { alignItems: "center", width: "100%" },
-  diagnosisName: {
-    color: theme.text,
-    fontSize: 22,
-    fontWeight: "bold",
-    marginTop: 10,
-    textAlign: "center",
-  },
-  dataGrid: {
-    width: "100%",
-    marginTop: 25,
-    borderTopWidth: 1,
-    borderTopColor: theme.divider,
-  },
-  dataItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingVertical: 12,
-  },
-  label: { color: theme.textSecondary, fontSize: 13 },
-  value: { color: theme.textSecondary, fontSize: 13 },
-  viewImageButton: {
-    flexDirection: "row",
-    backgroundColor: theme.tint,
-    paddingVertical: 12,
-    paddingHorizontal: 25,
-    borderRadius: 12,
-    marginTop: 25,
-    alignItems: "center",
-  },
-  viewImageText: {
-    color: theme.background,
-    fontWeight: "900",
-    fontSize: 14,
-    marginLeft: 10,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.9)",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  modalContent: {
-    width: "90%",
-    backgroundColor: theme.card,
-    borderRadius: 20,
-    padding: 20,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: theme.border,
-  },
-  modalHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    width: "100%",
-    marginBottom: 20,
-  },
-  modalTitle: {
-    color: theme.tint,
-    fontSize: 16,
-    fontWeight: "bold",
-  },
-  liveDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#FF3B30",
-    marginRight: 8,
-  },
-  analyzedImage: {
-    width: "100%",
-    height: 300,
-    borderRadius: 10,
-    backgroundColor: "#000",
-  },
-  imageTimestamp: {
-    color: theme.textSecondary,
-    fontSize: 11,
-    marginTop: 15,
-  },
-  captureNowButton: {
-    flexDirection: "row",
-    backgroundColor: theme.tint,
-    width: "100%",
-    paddingVertical: 14,
-    borderRadius: 12,
-    marginTop: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  captureNowText: {
-    color: theme.background,
-    fontWeight: "900",
-    fontSize: 14,
-    marginLeft: 10,
-  },
-  noDataText: { color: theme.textSecondary },
-  footerInfo: { marginTop: 30, alignItems: "center" },
-  footerText: { color: theme.textSecondary, fontSize: 10, fontWeight: "bold" },
-});
+const createStyles = (theme: typeof Colors.light) =>
+  StyleSheet.create({
+    container: { flex: 1, backgroundColor: theme.background },
+    scrollContent: { paddingBottom: 40 },
+    circuitBackground: {
+      position: "absolute",
+      top: 0,
+      width: "100%",
+      height: 150,
+      opacity: 0.1,
+    },
+    header: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      padding: 25,
+      paddingTop: 50,
+    },
+    title: {
+      fontSize: 28,
+      fontWeight: "900",
+      color: theme.tint,
+      letterSpacing: 2,
+    },
+    centralContainer: { alignItems: "center", marginTop: 10 },
+    chipIcon: { width: 60, height: 60, marginBottom: 15 },
+    cameraTriggerButton: {
+      flexDirection: "row",
+      backgroundColor: theme.tint,
+      width: "90%",
+      paddingVertical: 15,
+      borderRadius: 16,
+      marginBottom: 20,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    cameraTriggerText: {
+      color: theme.background,
+      fontWeight: "900",
+      fontSize: 14,
+      marginLeft: 10,
+      letterSpacing: 1,
+    },
+    statusContainer: {
+      backgroundColor: theme.card,
+      width: "90%",
+      padding: 25,
+      borderRadius: 30,
+      borderWidth: 1,
+      borderColor: theme.border,
+      alignItems: "center",
+    },
+    statusTitle: {
+      color: theme.textSecondary,
+      fontSize: 10,
+      fontWeight: "bold",
+      letterSpacing: 3,
+      marginBottom: 20,
+    },
+    resultDetails: { alignItems: "center", width: "100%" },
+    diagnosisName: {
+      color: theme.text,
+      fontSize: 24,
+      fontWeight: "bold",
+      marginTop: 10,
+      textAlign: "center",
+    },
+    symptomBadge: {
+      marginTop: 8,
+      paddingVertical: 6,
+      paddingHorizontal: 14,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: theme.danger,
+    },
+    symptomBadgeText: {
+      color: theme.danger,
+      fontSize: 13,
+      fontWeight: "bold",
+    },
+    dataGrid: {
+      width: "100%",
+      marginTop: 25,
+      borderTopWidth: 1,
+      borderTopColor: theme.divider,
+    },
+    dataItem: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      paddingVertical: 12,
+    },
+    probabilidadesBox: {
+      borderTopWidth: 1,
+      borderTopColor: theme.divider,
+      paddingTop: 12,
+      marginTop: 4,
+    },
+    probabilidadesTitle: {
+      color: theme.textSecondary,
+      fontSize: 10,
+      fontWeight: "bold",
+      letterSpacing: 2,
+      marginBottom: 8,
+    },
+    probRow: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      paddingVertical: 6,
+    },
+    label: { color: theme.textSecondary, fontSize: 13 },
+    value: { color: theme.textSecondary, fontSize: 13 },
+    viewImageButton: {
+      flexDirection: "row",
+      backgroundColor: theme.tint,
+      paddingVertical: 12,
+      paddingHorizontal: 25,
+      borderRadius: 12,
+      marginTop: 25,
+      alignItems: "center",
+    },
+    viewImageText: {
+      color: theme.background,
+      fontWeight: "900",
+      fontSize: 14,
+      marginLeft: 10,
+    },
+    modalOverlay: {
+      flex: 1,
+      backgroundColor: "rgba(0,0,0,0.9)",
+      justifyContent: "center",
+      alignItems: "center",
+    },
+    modalContent: {
+      width: "90%",
+      backgroundColor: theme.card,
+      borderRadius: 20,
+      padding: 20,
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    modalHeader: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      width: "100%",
+      marginBottom: 20,
+    },
+    modalTitle: {
+      color: theme.tint,
+      fontSize: 16,
+      fontWeight: "bold",
+    },
+    liveDot: {
+      width: 10,
+      height: 10,
+      borderRadius: 5,
+      backgroundColor: "#FF3B30",
+      marginRight: 8,
+    },
+    analyzedImage: {
+      width: "100%",
+      height: 300,
+      borderRadius: 10,
+      backgroundColor: "#000",
+    },
+    imageTimestamp: {
+      color: theme.textSecondary,
+      fontSize: 11,
+      marginTop: 15,
+    },
+    captureNowButton: {
+      flexDirection: "row",
+      backgroundColor: theme.tint,
+      width: "100%",
+      paddingVertical: 14,
+      borderRadius: 12,
+      marginTop: 20,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    captureNowText: {
+      color: theme.background,
+      fontWeight: "900",
+      fontSize: 14,
+      marginLeft: 10,
+    },
+    noDataText: { color: theme.textSecondary },
+    footerInfo: { marginTop: 30, alignItems: "center" },
+    footerText: { color: theme.textSecondary, fontSize: 10, fontWeight: "bold" },
+  });
