@@ -11,25 +11,31 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
-  View
+  View,
 } from "react-native";
 import { Colors } from "../../constants/theme";
 import { useColorScheme } from "../../hooks/use-color-scheme";
 import { database } from "../services/firebaseConfig";
 
 interface AnaliseFirebase {
-  classe: string;
+  classe?: string;
+  diagnostico?: string;
   status?: string;
-  tipo?: string;
-  confianca: number;
+  tipo?: string | null;
+  sem_diagnostico?: boolean;
+  alerta_app?: string | null;
+  motivo_rejeicao?: string | null;
+  confianca?: number | string;
   device_id?: string;
-  imagem_url?: string;
+  imagem_url?: string | null;
   probabilidades?: Record<string, number>;
-  timestamp: string;
+  timestamp?: string;
 }
 
 function formatarTimestamp(ts?: string): string {
-  if (!ts || ts.length < 15) return ts || "Data indisponível";
+  if (!ts) return "Data indisponível";
+  if (ts.includes("/") && ts.includes(":")) return ts;
+  if (ts.length < 15) return ts;
   const ano = ts.slice(0, 4);
   const mes = ts.slice(4, 6);
   const dia = ts.slice(6, 8);
@@ -39,8 +45,10 @@ function formatarTimestamp(ts?: string): string {
   return `${dia}/${mes}/${ano} ${hora}:${min}:${seg}`;
 }
 
-function formatarNomeTipo(tipo?: string): string {
-  if (!tipo || tipo === "nenhum") return "Nenhum";
+function formatarNomeTipo(tipo?: string | null): string {
+  if (!tipo || tipo === "nenhum" || tipo === "nao_aplicavel" || tipo === "fora_do_contexto") {
+    return "Nenhum";
+  }
   const mapaNomes: Record<string, string> = {
     saudavel: "Saudável",
     mancha_angular: "Mancha Angular",
@@ -51,6 +59,13 @@ function formatarNomeTipo(tipo?: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
   return mapaNomes[chave] || tipo.replace(/_/g, " ");
+}
+
+function formatarConfianca(confianca?: number | string, foraContexto?: boolean): string {
+  if (foraContexto) return "Sem diagnóstico";
+  if (typeof confianca === "number") return `${confianca}%`;
+  if (typeof confianca === "string" && confianca.trim()) return confianca;
+  return "0%";
 }
 
 export default function Dashboard({ navigation }: any) {
@@ -123,17 +138,40 @@ export default function Dashboard({ navigation }: any) {
     setCameraModalVisible(false);
   };
 
-  const statusNormalizado = (analise?.status || analise?.classe || "")
+  const statusNormalizado = (analise?.status || "")
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 
-  const isSaudavel = statusNormalizado.includes("saudavel");
+  const isForaContexto =
+    statusNormalizado === "fora_do_contexto" ||
+    Boolean(analise?.sem_diagnostico) ||
+    (analise?.classe || "").toLowerCase().includes("fora do contexto");
 
-  const tituloPrincipal = isSaudavel ? "Saudável" : "Sintomas";
-  const subtituloTipo = !isSaudavel
-    ? formatarNomeTipo(analise?.tipo || analise?.classe)
-    : null;
+  const isSaudavel =
+    !isForaContexto &&
+    (statusNormalizado.includes("saudavel") ||
+      (analise?.classe || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .includes("saudavel"));
+
+  const tituloPrincipal = isForaContexto
+    ? "Fora do contexto"
+    : isSaudavel
+    ? "Saudável"
+    : "Sintomas";
+
+  const subtituloTipo =
+    !isForaContexto && !isSaudavel
+      ? formatarNomeTipo(analise?.tipo || analise?.classe)
+      : null;
+
+  const mensagemAlerta =
+    analise?.alerta_app ||
+    analise?.diagnostico ||
+    "A imagem capturada não faz parte do contexto do aplicativo (folha de feijão). Não há diagnóstico disponível.";
 
   return (
     <SafeAreaView style={styles.container}>
@@ -202,42 +240,67 @@ export default function Dashboard({ navigation }: any) {
             ) : analise ? (
               <View style={styles.resultDetails}>
                 <Ionicons
-                  name={isSaudavel ? "checkmark-done-circle" : "alert-circle"}
+                  name={
+                    isForaContexto
+                      ? "warning-outline"
+                      : isSaudavel
+                      ? "checkmark-done-circle"
+                      : "alert-circle"
+                  }
                   size={60}
-                  color={isSaudavel ? theme.statusIcon : theme.danger}
+                  color={
+                    isForaContexto
+                      ? "#F59E0B"
+                      : isSaudavel
+                      ? theme.statusIcon
+                      : theme.danger
+                  }
                 />
 
                 <Text style={styles.diagnosisName}>{tituloPrincipal}</Text>
 
-                {subtituloTipo && (
-                  <View style={styles.symptomBadge}>
-                    <Text style={styles.symptomBadgeText}>
-                      Tipo: {subtituloTipo}
-                    </Text>
+                {isForaContexto ? (
+                  <View style={styles.alertBox}>
+                    <Text style={styles.alertBoxTitle}>SEM DIAGNÓSTICO</Text>
+                    <Text style={styles.alertBoxText}>{mensagemAlerta}</Text>
                   </View>
+                ) : (
+                  subtituloTipo && (
+                    <View style={styles.symptomBadge}>
+                      <Text style={styles.symptomBadgeText}>
+                        Tipo: {subtituloTipo}
+                      </Text>
+                    </View>
+                  )
                 )}
 
                 <View style={styles.dataGrid}>
                   <View style={styles.dataItem}>
                     <Text style={styles.label}>Diagnóstico</Text>
                     <Text style={styles.value}>
-                      {isSaudavel ? "Saudável" : `Sintomas (${subtituloTipo})`}
+                      {isForaContexto
+                        ? "Sem diagnóstico"
+                        : isSaudavel
+                        ? "Saudável"
+                        : `Sintomas (${subtituloTipo})`}
                     </Text>
                   </View>
 
                   <View style={styles.dataItem}>
                     <Text style={styles.label}>Confiança</Text>
-                    <Text style={styles.value}>{analise.confianca}%</Text>
+                    <Text style={styles.value}>
+                      {formatarConfianca(analise.confianca, isForaContexto)}
+                    </Text>
                   </View>
 
                   <View style={styles.dataItem}>
-                    <Text style={styles.label}>Data (UTC)</Text>
+                    <Text style={styles.label}>Data/Hora</Text>
                     <Text style={styles.value}>
                       {formatarTimestamp(analise.timestamp)}
                     </Text>
                   </View>
 
-                  {analise.probabilidades && (
+                  {!isForaContexto && analise.probabilidades && (
                     <View style={styles.probabilidadesBox}>
                       <Text style={styles.probabilidadesTitle}>
                         DETALHAMENTO POR CLASSE
@@ -256,7 +319,7 @@ export default function Dashboard({ navigation }: any) {
                   )}
                 </View>
 
-                {analise.imagem_url && (
+                {!isForaContexto && analise.imagem_url && (
                   <TouchableOpacity
                     style={styles.viewImageButton}
                     onPress={() => setModalVisible(true)}
@@ -436,6 +499,29 @@ const createStyles = (theme: typeof Colors.light) =>
       fontSize: 24,
       fontWeight: "bold",
       marginTop: 10,
+      textAlign: "center",
+    },
+    alertBox: {
+      marginTop: 12,
+      width: "100%",
+      padding: 14,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: "#F59E0B",
+      backgroundColor: "rgba(245, 158, 11, 0.08)",
+    },
+    alertBoxTitle: {
+      color: "#F59E0B",
+      fontSize: 11,
+      fontWeight: "900",
+      letterSpacing: 1.5,
+      marginBottom: 6,
+      textAlign: "center",
+    },
+    alertBoxText: {
+      color: theme.text,
+      fontSize: 13,
+      lineHeight: 19,
       textAlign: "center",
     },
     symptomBadge: {
